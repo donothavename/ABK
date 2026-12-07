@@ -176,6 +176,7 @@ object KernelSupport {
         KernelSupportEntry("android13", "5.15", "185", "2025-07"),
         KernelSupportEntry("android13", "5.15", "189", "2025-09"),
         KernelSupportEntry("android13", "5.15", "194", "2025-12"),
+        KernelSupportEntry("android13", "5.15", "197", "2026-03"),
         KernelSupportEntry("android14", "6.1", "25", "2023-06"),
         KernelSupportEntry("android14", "6.1", "25", "2023-07"),
         KernelSupportEntry("android14", "6.1", "25", "2023-08"),
