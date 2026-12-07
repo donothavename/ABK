@@ -353,122 +353,28 @@ jobs:
             echo "needs_rebundle=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Bundle ABK LKM artifacts
-        if: steps.lkm-verify.outputs.needs_rebundle == 'true'
+      - name: Decode release keystore
+        if: ${{ env.HAS_RELEASE_SIGNING == 'true' }}
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          ABK_RELEASE_KEYSTORE_BASE64: ${{ secrets.ABK_RELEASE_KEYSTORE_BASE64 }}
         run: |
-          set -euo pipefail
+          mkdir -p app/signing
+          printf '%s' "$ABK_RELEASE_KEYSTORE_BASE64" | base64 --decode > app/signing/abk-release.jks
 
-          repo="xingguangcuican6666/ABK_control_module"
-          workflow="lkm.yml"
-          target_dir="app/src/main/assets/abk_lkm"
-          mkdir -p "$target_dir"
-          rm -rf "$target_dir"/*
+      - name: Build release APK
+        env:
+          ABK_RELEASE_STORE_FILE: ${{ github.workspace }}/app/signing/abk-release.jks
+          ABK_RELEASE_STORE_PASSWORD: ${{ secrets.ABK_RELEASE_STORE_PASSWORD }}
+          ABK_RELEASE_KEY_ALIAS: ${{ secrets.ABK_RELEASE_KEY_ALIAS }}
+          ABK_RELEASE_KEY_PASSWORD: ${{ secrets.ABK_RELEASE_KEY_PASSWORD }}
+        run: gradle assembleRelease
 
-          api_get() {
-            local url="$1"
-            local tmp
-            tmp="$(mktemp)"
-            if [ -n "${GITHUB_TOKEN:-}" ] && curl -fsSL \
-              -H "Accept: application/vnd.github+json" \
-              -H "Authorization: Bearer $GITHUB_TOKEN" \
-              "$url" -o "$tmp"; then
-              cat "$tmp"
-              rm -f "$tmp"
-              return 0
-            fi
-            rm -f "$tmp"
-            curl -fsSL -H "Accept: application/vnd.github+json" "$url"
-          }
-
-          download_artifact() {
-            local url="$1"
-            local out="$2"
-            if [ -n "${GITHUB_TOKEN:-}" ] && curl -fsSL -L \
-              -H "Accept: application/vnd.github+json" \
-              -H "Authorization: Bearer $GITHUB_TOKEN" \
-              "$url" -o "$out"; then
-              return 0
-            fi
-            curl -fsSL -L "$url" -o "$out"
-          }
-
-          # Reuse the run the inputs step already picked rather than asking the API a
-          # second time. Two independent lookups could name different runs -- and this
-          # one filters by created_at and live artifacts precisely because the newest
-          # "successful" run is not always the newest run, nor always bundleable.
-          run_id="${{ steps.abk-inputs.outputs.lkm_run_id }}"
-          run_sha="${{ steps.abk-inputs.outputs.lkm_head_sha }}"
-          if [ -z "$run_id" ]; then
-            echo "::error::未找到 $repo 可用的成功 LKM action"
-            exit 1
-          fi
-
-          artifacts_json="$(api_get "https://api.github.com/repos/$repo/actions/runs/$run_id/artifacts?per_page=100")"
-          artifact_count=0
-          # Only the stable tier: artifact names are <variant>-<track>-<kmi>-lkm, so a dev
-          # build of the same variant+KMI would land on the same <kmi>_kernelsu.ko and
-          # whichever downloaded last would win. dev-* artifacts are produced for inspection
-          # only, and are never bundled into the app.
-          printf '%s' "$artifacts_json" | jq -r '.artifacts[] |
-            select((.name | test("-stable-.*-lkm$")) or ((.name | endswith("-lkm")) and ((.name | contains("-stable-")) | not) and ((.name | contains("-dev-")) | not))) |
-            [.name, .archive_download_url] | @tsv' |
-          while IFS=$'\t' read -r name url; do
-            [ -n "$name" ] || continue
-            variant="${name%%-*}"
-            remainder="${name#*-}"
-            # Current names are <variant>-<track>-<kmi>-lkm; runs from before the track
-            # field existed are <variant>-<kmi>-lkm and stay downloadable for 90 days.
-            head="${remainder%%-*}"
-            if [ "$head" = "stable" ] || [ "$head" = "dev" ]; then
-              remainder="${remainder#*-}"
-            fi
-            kmi="${remainder%-lkm}"
-            # lkm.yml renamed its "resukisu" artifacts to "bakasu" alongside the upstream,
-            # but runs published before that rename stay downloadable for 90 days. Fold the
-            # retired spelling onto the id RootUtils.ABK_LKM_VARIANTS now looks up.
-            case "$variant" in
-              resukisu) variant="bakasu" ;;
-            esac
-            out_dir="$target_dir/$variant"
-            tmp_dir="$(mktemp -d)"
-            mkdir -p "$out_dir"
-            download_artifact "$url" "$tmp_dir/artifact.zip"
-            unzip -q "$tmp_dir/artifact.zip" -d "$tmp_dir/unpack"
-            ko_file="$(find "$tmp_dir/unpack" -type f -name '*.ko' | head -n 1)"
-            if [ -z "$ko_file" ]; then
-              echo "::error::artifact $name 中没有 .ko 文件"
-              exit 1
-            fi
-            cp "$ko_file" "$out_dir/${kmi}_kernelsu.ko"
-            artifact_count=$((artifact_count + 1))
-            rm -rf "$tmp_dir"
-          done
-
-          count="$(find "$target_dir" -type f -name '*.ko' | wc -l | tr -d '[:space:]')"
-          if [ "$count" -eq 0 ]; then
-            echo "::error::没有成功打包任何 LKM .ko"
-            exit 1
-          fi
-
-          {
-            echo "source=$repo"
-            echo "workflow=$workflow"
-            echo "run_id=$run_id"
-            echo "head_sha=$run_sha"
-            echo "count=$count"
-          } > "$target_dir/source.properties"
-
-          {
-            echo "### ABK LKM artifacts"
-            echo
-            echo "- Source: $repo"
-            echo "- Workflow: $workflow"
-            echo "- Run: $run_id"
-            echo "- Commit: $run_sha"
-            echo "- Files: $count"
-          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload APKs
+        uses: actions/upload-artifact@v6
+        with:
+          name: abk-apks
+          path: |
+            app/build/outputs/apk/release/*.apk
 
       - name: Build debug APK
         run: gradle assembleDebug
